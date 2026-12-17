@@ -21,7 +21,7 @@ type Repository interface {
 	Register(context.Context, string) error
 	Create(context.Context, string, string, []byte) (int64, error)
 	Get(context.Context, string, int64) (domain.Meeting, error)
-	List(context.Context, string, string) ([]domain.Meeting, error)
+	List(context.Context, string, string) ([]domain.MeetingPreview, error)
 	Retry(context.Context, string, int64) error
 }
 type Speech interface {
@@ -72,7 +72,7 @@ func (s *Service) Load(ctx context.Context, u, name string, data []byte) (int64,
 func (s *Service) Get(ctx context.Context, u string, id int64) (domain.Meeting, error) {
 	return s.Repo.Get(ctx, u, id)
 }
-func (s *Service) List(ctx context.Context, u, q string) ([]domain.Meeting, error) {
+func (s *Service) List(ctx context.Context, u, q string) ([]domain.MeetingPreview, error) {
 	return s.Repo.List(ctx, u, q)
 }
 func (s *Service) Retry(ctx context.Context, u string, id int64) error {
