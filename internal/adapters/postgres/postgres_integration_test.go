@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 	"yar/internal/adapters/postgres"
@@ -105,8 +106,14 @@ func TestIntegration(t *testing.T) {
 	if _, e = s.DB.ExecContext(ctx, `ALTER TABLE transcripts DROP CONSTRAINT reject_transcript`); e != nil {
 		t.Fatal(e)
 	}
-	if e = s.Transition(ctx, task, "processing", "transcribed", "Встреча про 100% и проект"); e != nil {
+	previewPrefix := strings.Repeat("я", domain.MeetingPreviewLimit+1)
+	transcript := previewPrefix + " Встреча про 100% и проект"
+	if e = s.Transition(ctx, task, "processing", "transcribed", transcript); e != nil {
 		t.Fatal(e)
+	}
+	found, e := s.List(ctx, "alice", "100%")
+	if e != nil || len(found) != 1 || found[0].Preview != previewPrefix {
+		t.Fatalf("search beyond the transcript preview: %v %v", found, e)
 	}
 	if e = s.Transition(ctx, task, "transcribed", "summarized", "План проекта"); e != nil {
 		t.Fatal(e)
@@ -116,9 +123,13 @@ func TestIntegration(t *testing.T) {
 	}
 	for _, q := range []string{"100%", "проект", "ПЛАН"} {
 		m, e := s.List(ctx, "alice", q)
-		if e != nil || len(m) != 1 {
+		if e != nil || len(m) != 1 || m[0].Preview != "План проекта" {
 			t.Fatalf("search %q: %v %v", q, m, e)
 		}
+	}
+	current, e = s.Get(ctx, "alice", id)
+	if e != nil || current.Transcript != transcript {
+		t.Fatalf("get did not return the full transcript: %v", e)
 	}
 	if e = s.Retry(ctx, "alice", id); !errors.Is(e, domain.ErrInvalidState) {
 		t.Fatalf("completed retry: %v", e)

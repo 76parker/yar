@@ -4,9 +4,11 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"net/url"
 	"strings"
 
-	_ "github.com/lib/pq"
+	"github.com/lib/pq"
+
 	"yar/internal/domain"
 )
 
@@ -17,10 +19,16 @@ var (
 type Store struct{ DB *sql.DB }
 
 func Open(ctx context.Context, dsn string) (*Store, error) {
-	db, err := sql.Open("postgres", dsn)
+	connector, err := pq.NewConnector(dsn)
 	if err != nil {
+		var parseErr *url.Error
+		if errors.As(err, &parseErr) {
+			// A parse error can include the entire connection URL, including credentials.
+			return nil, &url.Error{Op: parseErr.Op, URL: "DATABASE_URL", Err: parseErr.Err}
+		}
 		return nil, err
 	}
+	db := sql.OpenDB(connector)
 	db.SetMaxOpenConns(12)
 	if err = db.PingContext(ctx); err != nil {
 		db.Close()
@@ -49,7 +57,14 @@ func (s *Store) Create(ctx context.Context, u, name string, data []byte) (int64,
 	return id, tx.Commit()
 }
 
-const selectMeeting = `SELECT m.id,m.created_at,t.status,t.updated_at,t.error,COALESCE(tr.text,''),COALESCE(su.text,'') FROM meetings m JOIN tasks t ON t.meeting_id=m.id LEFT JOIN transcripts tr ON tr.meeting_id=m.id LEFT JOIN summaries su ON su.meeting_id=m.id `
+const meetingJoins = `
+FROM meetings m
+JOIN tasks t ON t.meeting_id = m.id
+LEFT JOIN transcripts tr ON tr.meeting_id = m.id
+LEFT JOIN summaries su ON su.meeting_id = m.id`
+
+const selectMeeting = `SELECT m.id, m.created_at, t.status, t.updated_at, t.error,
+       COALESCE(tr.text, ''), COALESCE(su.text, '')` + meetingJoins
 
 func scan(row interface{ Scan(...any) error }) (domain.Meeting, error) {
 	var m domain.Meeting
@@ -62,11 +77,14 @@ func scan(row interface{ Scan(...any) error }) (domain.Meeting, error) {
 func (s *Store) Get(ctx context.Context, u string, id int64) (domain.Meeting, error) {
 	return scan(s.DB.QueryRowContext(ctx, selectMeeting+` WHERE m.user_id=$1 AND m.id=$2`, u, id))
 }
-func (s *Store) List(ctx context.Context, u, query string) ([]domain.Meeting, error) {
-	q := selectMeeting + ` WHERE m.user_id=$1`
-	args := []any{u}
+func (s *Store) List(ctx context.Context, u, query string) ([]domain.MeetingPreview, error) {
+	q := `SELECT m.id, m.created_at, t.status,
+       LEFT(COALESCE(NULLIF(su.text, ''), tr.text, ''), $2)` + meetingJoins + `
+WHERE m.user_id = $1`
+	// Fetch one extra character so the CLI knows when to append an ellipsis.
+	args := []any{u, domain.MeetingPreviewLimit + 1}
 	if query != "" {
-		q += ` AND (tr.text ILIKE $2 ESCAPE '\' OR su.text ILIKE $2 ESCAPE '\')`
+		q += ` AND (tr.text ILIKE $3 ESCAPE '\' OR su.text ILIKE $3 ESCAPE '\')`
 		esc := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(query)
 		args = append(args, "%"+esc+"%")
 	}
@@ -76,10 +94,10 @@ func (s *Store) List(ctx context.Context, u, query string) ([]domain.Meeting, er
 		return nil, e
 	}
 	defer rows.Close()
-	out := []domain.Meeting{}
+	out := []domain.MeetingPreview{}
 	for rows.Next() {
-		m, e := scan(rows)
-		if e != nil {
+		var m domain.MeetingPreview
+		if e := rows.Scan(&m.ID, &m.CreatedAt, &m.Status, &m.Preview); e != nil {
 			return nil, e
 		}
 		out = append(out, m)

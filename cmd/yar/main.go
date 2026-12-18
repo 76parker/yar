@@ -9,6 +9,9 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"golang.org/x/sync/errgroup"
+
 	"yar/internal/adapters/api/cli"
 	"yar/internal/adapters/mockllm"
 	"yar/internal/adapters/openrouter"
@@ -63,8 +66,7 @@ func run() error {
 	defer cancel()
 	store, e := postgres.Open(startup, cfg.DatabaseURL)
 	if e != nil {
-		log.Error("database connection error")
-		return ErrDatabaseConnection
+		return fmt.Errorf("%w: %w", ErrDatabaseConnection, e)
 	}
 	defer store.DB.Close()
 	if len(os.Args) > 1 && os.Args[1] == "worker" {
@@ -84,33 +86,27 @@ func run() error {
 		if e = store.Recover(startup); e != nil {
 			return fmt.Errorf("recover tasks: %w", e)
 		}
-		workCtx, stopWork := context.WithCancel(ctx)
-		defer stopWork()
-		monitorDone := make(chan error, 1)
-		go func() {
+		group, workCtx := errgroup.WithContext(ctx)
+		group.Go(func() error {
 			tick := time.NewTicker(time.Second)
 			defer tick.Stop()
 			for {
 				select {
 				case <-workCtx.Done():
-					monitorDone <- nil
-					return
+					return nil
 				case <-tick.C:
 					c, cancel := context.WithTimeout(workCtx, 3*time.Second)
 					e := conn.PingContext(c)
 					cancel()
 					if e != nil {
 						if workCtx.Err() != nil {
-							monitorDone <- nil
-							return
+							return nil
 						}
-						monitorDone <- e
-						stopWork()
-						return
+						return fmt.Errorf("worker lock lost: %w", e)
 					}
 				}
 			}
-		}()
+		})
 		w := transcriptionservice.Worker{Queue: store, Speech: speech.Mock{}, LLM: model, LLMModel: modelName, Log: log, Workers: cfg.Workers, Poll: cfg.PollInterval, Timeout: cfg.ClientTimeout}
 		done := make(chan error, 1)
 		logArgs := []any{"workers", cfg.Workers, "llm_provider", cfg.LLMProvider, "speech_provider", cfg.SpeechProvider}
@@ -118,21 +114,17 @@ func run() error {
 			logArgs = append(logArgs, "llm_model", modelName)
 		}
 		log.Info("worker started", logArgs...)
-		go func() { done <- w.Run(workCtx) }()
+		group.Go(func() error { return w.Run(workCtx) })
+		go func() { done <- group.Wait() }()
 		var result error
 		select {
 		case result = <-done:
-			stopWork()
 		case <-workCtx.Done():
 			select {
 			case result = <-done:
 			case <-time.After(cfg.ShutdownTimeout):
 				return ErrWorkerShutdownTimeout
 			}
-		}
-		monitorErr := <-monitorDone
-		if monitorErr != nil {
-			return fmt.Errorf("worker lock lost: %w", monitorErr)
 		}
 		log.Info("worker stopped")
 		return result

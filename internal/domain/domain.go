@@ -14,6 +14,8 @@ const (
 	TaskStatusFailed      = "failed"
 )
 
+const MeetingPreviewLimit = 180
+
 var (
 	ErrNotFound                   = errors.New("meeting not found")
 	ErrInvalidState               = errors.New("operation is not allowed in the current state")
@@ -36,6 +38,14 @@ type Meeting struct {
 	Transcript string
 	Summary    string
 }
+
+type MeetingPreview struct {
+	ID        int64
+	CreatedAt time.Time
+	Status    string
+	Preview   string
+}
+
 type Task struct {
 	ID      int64
 	Version int64

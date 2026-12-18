@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sync"
 	"time"
+
+	"golang.org/x/sync/errgroup"
+
 	"yar/internal/domain"
 )
 
@@ -24,69 +26,53 @@ type Worker struct {
 }
 
 func (w *Worker) Run(ctx context.Context) error {
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
+	group, ctx := errgroup.WithContext(ctx)
 	signals := make(chan struct{}, w.Workers)
-	errs := make(chan error, w.Workers)
-	var wg sync.WaitGroup
 	for i := 0; i < w.Workers; i++ {
-		wg.Go(func() {
+		group.Go(func() error {
 			for {
 				select {
 				case <-ctx.Done():
-					return
+					return nil
 				case <-signals:
-					task, e := w.Queue.Claim(ctx)
-					if errors.Is(e, domain.ErrNotFound) {
-						continue
+				}
+				if ctx.Err() != nil {
+					return nil
+				}
+				task, err := w.Queue.Claim(ctx)
+				if errors.Is(err, domain.ErrNotFound) {
+					continue
+				}
+				if err != nil {
+					if ctx.Err() != nil {
+						return nil
 					}
-					if e != nil {
-						if ctx.Err() == nil {
-							select {
-							case errs <- fmt.Errorf("claim task: %w", e):
-							default:
-							}
-							cancel()
-						}
-						return
-					}
-					if e = w.process(ctx, task); e != nil && ctx.Err() == nil {
-						select {
-						case errs <- e:
-						default:
-						}
-						cancel()
-						return
-					}
+					return fmt.Errorf("claim task: %w", err)
+				}
+				if err := w.process(ctx, task); err != nil && ctx.Err() == nil {
+					return err
 				}
 			}
 		})
 	}
-	tick := time.NewTicker(w.Poll)
-	defer tick.Stop()
-	wake := func() {
-		for i := 0; i < w.Workers; i++ {
-			select {
-			case signals <- struct{}{}:
-			default:
+	group.Go(func() error {
+		tick := time.NewTicker(w.Poll)
+		defer tick.Stop()
+		for {
+			for i := 0; i < w.Workers; i++ {
+				select {
+				case signals <- struct{}{}:
+				default:
+				}
 			}
-		}
-	}
-	wake()
-	for {
-		select {
-		case <-ctx.Done():
-			wg.Wait()
 			select {
-			case e := <-errs:
-				return e
-			default:
+			case <-ctx.Done():
 				return nil
+			case <-tick.C:
 			}
-		case <-tick.C:
-			wake()
 		}
-	}
+	})
+	return group.Wait()
 }
 func (w *Worker) process(ctx context.Context, t domain.Task) error {
 	status := domain.TaskStatusProcessing

@@ -27,8 +27,8 @@ func (r *repo) Get(_ context.Context, u string, id int64) (domain.Meeting, error
 	}
 	return r.meeting, nil
 }
-func (r *repo) List(context.Context, string, string) ([]domain.Meeting, error) {
-	return []domain.Meeting{r.meeting}, nil
+func (r *repo) List(context.Context, string, string) ([]domain.MeetingPreview, error) {
+	return []domain.MeetingPreview{{ID: r.meeting.ID, CreatedAt: r.meeting.CreatedAt, Status: r.meeting.Status}}, nil
 }
 func (r *repo) Retry(context.Context, string, int64) error { return domain.ErrInvalidState }
 

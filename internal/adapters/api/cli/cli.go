@@ -99,14 +99,10 @@ func Run(ctx context.Context, s *transcriptionservice.Service, args []string, ou
 			return e
 		}
 		for _, m := range ms {
-			desc := m.Summary
-			if desc == "" {
-				desc = m.Transcript
-			}
-			desc = strings.ReplaceAll(desc, "\n", " ")
+			desc := strings.ReplaceAll(m.Preview, "\n", " ")
 			r := []rune(desc)
-			if len(r) > 180 {
-				desc = string(r[:180]) + "…"
+			if len(r) > domain.MeetingPreviewLimit {
+				desc = string(r[:domain.MeetingPreviewLimit]) + "…"
 			}
 			fmt.Fprintf(out, "%d\t%s\t%s\t%s\n", m.ID, m.CreatedAt.Format(time.RFC3339), m.Status, desc)
 		}
